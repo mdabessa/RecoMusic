@@ -252,13 +252,14 @@ def write_partitioned_recs(results: list[dict], out_dir: Path, n_partitions: int
         out_file = out_dir / f"part-{p:03d}.parquet"
         pq.write_table(table, out_file)
     
-    print(f"[04_recs] wrote {len(results):,} rows to {len([p for p in partitions if p])} partitions in {time.monotonic()-t0:.1f}s", flush=True)
+    n_written = sum(1 for rows in partitions.values() if rows)
+    print(f"[04_recs] wrote {len(results):,} rows to {n_written} partitions in {time.monotonic()-t0:.1f}s", flush=True)
     
     # Manifest
     manifest = {
         "n_users": len(set(r["user_id"] for r in results)),
         "n_recs": len(results),
-        "n_partitions": len([p for p in partitions if p]),
+        "n_partitions": n_written,
         "partition_key": "(user_id // 100) % N",
         "n_partitions_requested": n_partitions,
         "total_bytes": sum(f.stat().st_size for f in out_dir.glob("*.parquet")),
@@ -320,6 +321,7 @@ def recs(
     manifest["num_recent_used"] = num_recent
     manifest["top_k"] = top_k
     manifest["n_cold_users"] = n_cold
+    manifest_path.write_text(json.dumps(manifest, indent=2))
     
     return manifest
 
@@ -342,7 +344,9 @@ def main() -> int:
             n_partitions=args.partitions,
             batch_size=args.batch_size,
         )
-        print(f"\n[04_recs] complete: {result['n_users']} users, {result['n_recs']} recommendations in {result['elapsed_sec']}s", flush=True)
+        elapsed = result.get("elapsed_sec")
+        suffix = f" in {elapsed}s" if elapsed is not None else " (cached)"
+        print(f"\n[04_recs] complete: {result['n_users']} users, {result['n_recs']} recommendations{suffix}", flush=True)
     except Exception as exc:
         print(f"04_RECS FAILED: {exc}", file=sys.stderr)
         return 1

@@ -216,9 +216,9 @@ RecoMusic/
 
 - [x] `04_recs.py`: top-20 per user, partition by `user_id % 100` (actually `(user_id // 100) % 100` due to Yambda user IDs being multiples of 100)
 - [x] `05_surprise.py`: implement relevance + novelty + diversity scoring
-- [ ] Metrics: `novelty@k`, `serendipity@k` on validation
-- [ ] Partition parquet outputs by `user_id % N` for DuckDB range requests
-- [ ] **Milestone: core ML features complete**
+- [x] Metrics: `novelty@k`, `serendipity@k` on validation
+- [x] Partition parquet outputs by `user_id % N` for DuckDB range requests (`(user_id // 100) % 100` for both `recs/` and `surprise/`)
+- [x] **Milestone: core ML features complete**
 
 ### Phase 4 — Frontend
 
@@ -266,13 +266,14 @@ Deliberately **not** created: VPC, NAT, Lambda, API Gateway, RDS, ECS.
 DuckDB-WASM reads parquet directly from CloudFront:
 
 ```ts
-// fetch top-20 recs for a user
+// fetch top-20 recs (or surprise) for a user
+const shard = String(Math.floor(userId / 100) % 100).padStart(3, "0");
 await db.query(`
   SELECT * FROM read_parquet(
-    'https://<cf-domain>/data/recs/part-${userId % 100}.parquet'
+    'https://<cf-domain>/data/recs/part-${shard}.parquet'
   )
   WHERE user_id = ${userId}
-  ORDER BY score DESC
+  ORDER BY rank ASC
   LIMIT 20
 `);
 ```

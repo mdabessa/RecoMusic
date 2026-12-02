@@ -4,7 +4,7 @@ A portfolio-grade music recommendation system built on the **Yambda** dataset
 (Yandex Music). Heavy compute runs locally with PySpark; AWS serves only
 precomputed static artifacts.
 
-> Status: **scaffolding** — see [Roadmap](#roadmap). The plan of record lives in [plan.md](./plan.md).
+> Status: **Phase 3 complete** (core ML features & partitioned artifacts ready; next: Phase 4 Frontend) — see [Roadmap](#roadmap). The plan of record lives in [plan.md](./plan.md).
 
 ---
 
@@ -98,16 +98,18 @@ Migration path: prototype on 50M → final runs on 5B once the pipeline is stabl
 
 ## Data contract (frontend ↔ DuckDB-WASM)
 
-Recs are written partitioned by `user_id % 100` so the browser fetches a single
+Recs and surprise recommendations are written partitioned by `(user_id // 100) % 100`
+(since Yambda user IDs are multiples of 100) so the browser fetches a single
 shard per user:
 
 ```ts
+const shard = String(Math.floor(userId / 100) % 100).padStart(3, "0");
 await db.query(`
   SELECT * FROM read_parquet(
-    'https://<cf-domain>/data/recs/part-${userId % 100}.parquet'
+    'https://<cf-domain>/data/recs/part-${shard}.parquet'
   )
   WHERE user_id = ${userId}
-  ORDER BY score DESC
+  ORDER BY rank ASC
   LIMIT 20
 `);
 ```
@@ -212,18 +214,27 @@ and the stack deliberately contains no NAT, EMR, or Lambda.
 
 ## Results
 
-Populated as each milestone lands; numbers are recorded from the official
-temporal split.
+Recorded on the official Yambda-50M temporal split (`4,591` evaluation users with
+$\ge 20$ training listens and $\ge 1$ held-out test listen).
 
 | Model      | precision@10 | recall@10 | NDCG@10 |
 |------------|--------------|-----------|---------|
-| Item2Vec   | _pending_    | _pending_ | _pending_ |
-| ALS        | _pending_    | _pending_ | _pending_ |
+| Item2Vec   | 0.00719      | 0.00868   | 0.00869 |
+| ALS        | _optional fallback_ | _—_ | _—_     |
 
-| Serendipity metric | Value     |
-|--------------------|-----------|
-| `novelty@k`        | _pending_ |
-| `serendipity@k`    | _pending_ |
+### Serendipity validation (Baseline Item2Vec vs Surprise, top-100 candidate pool)
+
+| Metric                      | Baseline @10 | Surprise @10 | Baseline @20 | Surprise @20 |
+|-----------------------------|--------------|--------------|--------------|--------------|
+| `novelty@k`                 | 0.55260      | 0.74356      | 0.55195      | 0.71298      |
+| `diversity@k`               | 0.23912      | 0.41306      | 0.23820      | 0.37951      |
+| `new_artist_rate@k`         | 0.72287      | 0.99965      | 0.72883      | 0.99857      |
+| `predicted_serendipity@k`   | 0.46985      | 0.66124      | 0.46486      | 0.62933      |
+| `serendipity@k` (hit × nov) | 0.00029      | 0.00026      | 0.00025      | 0.00024      |
+| `unexpected_hit_rate@k`     | 0.00000      | 0.00015      | 0.00000      | 0.00012      |
+| `precision@k`               | 0.00279      | 0.00052      | 0.00233      | 0.00048      |
+| `recall@k`                  | 0.00362      | 0.00056      | 0.00396      | 0.00069      |
+| `NDCG@k`                    | 0.00371      | 0.00054      | 0.00377      | 0.00061      |
 
 ## Roadmap
 
@@ -233,10 +244,10 @@ temporal split.
 - [x] Root `Makefile` stubs (`pipeline`, `deploy`, `up`, `down`, `cost`)
 - [x] `pip install` everything; smoke test `pyspark` import
 - [x] `01_ingest.py`: download Yambda-50M with row-count sanity check
-- [ ] `02_item2vec.py`: train Item2Vec embeddings
-- [ ] Evaluation: temporal split, precision@10 / recall@10 / NDCG@10
-- [ ] `03_umap_artists.py`: artist UMAP map
-- [ ] `04_recs.py` + `05_surprise.py`: serendipity + metrics
+- [x] `02_item2vec.py`: train Item2Vec embeddings
+- [x] Evaluation: temporal split, precision@10 / recall@10 / NDCG@10
+- [x] `03_umap_artists.py`: artist UMAP map
+- [x] `04_recs.py` + `05_surprise.py`: serendipity + metrics + partitioned shards
 - [ ] React frontend on localhost
 - [ ] AWS deploy (S3 + CloudFront + OAC + budgets)
 - [ ] CI/CD via GitHub Actions with OIDC
