@@ -183,3 +183,9 @@ pyrightconfig.json
 !/data/artifacts/.gitkeep
 /data/*.db
 /data/*.duckdb
+
+# Frontend build / deps (keep frontend/package-lock.json tracked for npm ci)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+

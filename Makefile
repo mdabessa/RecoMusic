@@ -10,7 +10,7 @@ FRONTEND_DIR := frontend
 DIST_DIR     := $(FRONTEND_DIR)/dist
 AWS_REGION   ?= us-east-1
 
-.PHONY: help build smoke ingest item2vec artist-map recs surprise pipeline logs stop up down deploy invalidate cost clean \
+.PHONY: help build smoke ingest item2vec artist-map recs surprise pipeline logs stop frontend up down deploy invalidate cost clean \
         _require-tf _require-deploy
 
 help: ## List available targets
@@ -52,6 +52,11 @@ logs: ## Tail logs of the local pipeline services
 
 stop: ## Stop local containers (keeps volumes and data/)
 	$(COMPOSE) down
+
+# --- phase 4: local frontend ------------------------------------------------
+
+frontend: ## Start the Vite dev server for the local frontend
+	npm --prefix $(FRONTEND_DIR) run dev
 
 # --- phase 5: AWS deploy ----------------------------------------------------
 

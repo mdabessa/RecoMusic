@@ -222,12 +222,12 @@ RecoMusic/
 
 ### Phase 4 — Frontend
 
-- [ ] Vite + React + TS scaffold; DuckDB-WASM init
-- [ ] `ArtistMap.tsx` (Plotly scatter, hover tooltip)
-- [ ] `Recos.tsx` (list from DuckDB query on partition parquet)
-- [ ] `Surprise.tsx` ("Take me out of my bubble" button)
-- [ ] Run frontend against **local** parquet files (no AWS yet)
-- [ ] **Milestone: fully functional site on localhost**
+- [x] Vite + React + TS scaffold; DuckDB-WASM init
+- [x] `ArtistMap.tsx` (Plotly scatter, hover tooltip)
+- [x] `Recos.tsx` (list from DuckDB query on partition parquet)
+- [x] `Surprise.tsx` ("Take me out of my bubble" button)
+- [x] Run frontend against **local** parquet files (no AWS yet)
+- [x] **Milestone: fully functional site on localhost**
 
 ### Phase 5 — AWS Deploy
 

@@ -4,7 +4,7 @@ A portfolio-grade music recommendation system built on the **Yambda** dataset
 (Yandex Music). Heavy compute runs locally with PySpark; AWS serves only
 precomputed static artifacts.
 
-> Status: **Phase 3 complete** (core ML features & partitioned artifacts ready; next: Phase 4 Frontend) — see [Roadmap](#roadmap). The plan of record lives in [plan.md](./plan.md).
+> Status: **Phase 4 complete** (React frontend verified on localhost; next: Phase 5 AWS Deploy) — see [Roadmap](#roadmap). The plan of record lives in [plan.md](./plan.md).
 
 ---
 
@@ -126,6 +126,7 @@ need Node.js, Terraform, and AWS credentials.
 ```bash
 make smoke      # build the image and verify PySpark + a local Spark session
 make pipeline   # download data, train models, write artifacts (local, $0)
+make frontend   # run local Vite dev server against local Parquet artifacts
 make up         # terraform apply + build frontend + s3 sync + CloudFront invalidation
 make cost       # AWS Cost Explorer snapshot for the last 30 days
 make down       # terraform destroy (bucket included) + stop containers → back to $0
@@ -138,6 +139,7 @@ make down       # terraform destroy (bucket included) + stop containers → back
 | `pipeline`   | Start Prefect, run `pipeline/flows.py` (ingest → models → artifacts)  |
 | `logs`       | Tail logs of the local pipeline services                              |
 | `stop`       | Stop local containers, keeping volumes and `data/`                    |
+| `frontend`   | Start the local Vite dev server serving local Parquet artifacts       |
 | `up`         | `terraform apply`, then `deploy`                                      |
 | `deploy`     | Build the frontend, `aws s3 sync` to S3, invalidate CloudFront        |
 | `invalidate` | Invalidate the CloudFront cache for `/*`                              |
@@ -248,7 +250,7 @@ $\ge 20$ training listens and $\ge 1$ held-out test listen).
 - [x] Evaluation: temporal split, precision@10 / recall@10 / NDCG@10
 - [x] `03_umap_artists.py`: artist UMAP map
 - [x] `04_recs.py` + `05_surprise.py`: serendipity + metrics + partitioned shards
-- [ ] React frontend on localhost
+- [x] React frontend on localhost
 - [ ] AWS deploy (S3 + CloudFront + OAC + budgets)
 - [ ] CI/CD via GitHub Actions with OIDC
 
