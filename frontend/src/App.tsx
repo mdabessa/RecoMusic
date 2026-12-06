@@ -1,21 +1,29 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   Compass,
   Database,
   Disc3,
   Hash,
   ListMusic,
+  Music,
+  Search,
   Shuffle,
   Sparkles,
-  UserCheck,
+  Users,
+  X,
 } from 'lucide-react';
 import {
   computeShard,
   fetchMetrics,
-  fetchSampleUsers,
+  fetchPlaylistById,
+  fetchRandomPlaylist,
+  fetchSamplePlaylists,
   initDuckDB,
+  searchPlaylists,
 } from './lib/duckdb';
-import type { MetricsBundle } from './types';
+import type { MetricsBundle, PlaylistSummary } from './types';
 import { ArtistMap } from './components/ArtistMap';
 import { Recos } from './components/Recos';
 import { Surprise } from './components/Surprise';
@@ -23,8 +31,7 @@ import { Surprise } from './components/Surprise';
 type ActiveTab = 'recs' | 'surprise' | 'map';
 type DbStatus = 'initializing' | 'ready' | 'error';
 
-const DEFAULT_USER_ID = 10000;
-const FALLBACK_SAMPLE_USERS = [10000, 20000, 30000, 100, 30100];
+const DEFAULT_PID = 0;
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('recs');
@@ -38,19 +45,39 @@ export default function App() {
   const [dbError, setDbError] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<MetricsBundle | null>(null);
 
-  const [userId, setUserId] = useState<number>(DEFAULT_USER_ID);
-  const [userInput, setUserInput] = useState<string>(String(DEFAULT_USER_ID));
-  const [inputError, setInputError] = useState<string | null>(null);
+  const [pid, setPid] = useState<number>(DEFAULT_PID);
+  const [activePlaylist, setActivePlaylist] = useState<PlaylistSummary | null>(null);
+  const [samplePlaylists, setSamplePlaylists] = useState<PlaylistSummary[]>([]);
 
-  const [sampleUsers, setSampleUsers] = useState<number[]>(FALLBACK_SAMPLE_USERS);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchResults, setSearchResults] = useState<PlaylistSummary[]>([]);
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [isSearching, setIsSearching] = useState<boolean>(false);
+  const [inputError, setInputError] = useState<string | null>(null);
   const [isPickingRandom, setIsPickingRandom] = useState<boolean>(false);
+  const [showSeedTracks, setShowSeedTracks] = useState<boolean>(true);
 
   const [highlightedArtistIds, setHighlightedArtistIds] = useState<number[]>([]);
   const [focusedArtistId, setFocusedArtistId] = useState<number | null>(null);
 
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const searchReqIdRef = useRef<number>(0);
+
   const switchTab = useCallback((tab: ActiveTab) => {
     setActiveTab(tab);
     setVisitedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
+  }, []);
+
+  const selectPlaylist = useCallback((pl: PlaylistSummary) => {
+    setPid(pl.pid);
+    setActivePlaylist(pl);
+    setInputError(null);
+    setSearchOpen(false);
+    setSamplePlaylists((prev) => {
+      const exists = prev.some((item) => item.pid === pl.pid);
+      if (exists) return prev;
+      return [pl, ...prev].slice(0, 14);
+    });
   }, []);
 
   useEffect(() => {
@@ -73,15 +100,19 @@ export default function App() {
         setDbStatus('ready');
         setDbError(null);
 
-        const [shard0Users, shard1Users] = await Promise.all([
-          fetchSampleUsers(0, 12),
-          fetchSampleUsers(1, 8),
-        ]);
+        const samples = await fetchSamplePlaylists(14);
         if (cancelled) return;
 
-        const merged = Array.from(new Set([...shard0Users, ...shard1Users]));
-        if (merged.length > 0) {
-          setSampleUsers(merged);
+        if (samples.length > 0) {
+          setSamplePlaylists(samples);
+          setPid(samples[0].pid);
+          setActivePlaylist(samples[0]);
+        } else {
+          const fallback = await fetchPlaylistById(DEFAULT_PID);
+          if (!cancelled && fallback) {
+            setPid(fallback.pid);
+            setActivePlaylist(fallback);
+          }
         }
       } catch (err) {
         if (cancelled) return;
@@ -95,60 +126,119 @@ export default function App() {
     };
   }, []);
 
-  const selectUser = useCallback((nextUserId: number) => {
-    setUserId(nextUserId);
-    setUserInput(String(nextUserId));
-    setInputError(null);
+  // Debounced live playlist title/PID search
+  useEffect(() => {
+    if (dbStatus !== 'ready' || !searchOpen) {
+      return;
+    }
+
+    const reqId = ++searchReqIdRef.current;
+    const trimmed = searchQuery.trim();
+    const timer = window.setTimeout(() => {
+      setIsSearching(true);
+      void searchPlaylists(trimmed, 12)
+        .then((rows) => {
+          if (searchReqIdRef.current !== reqId) return;
+          setSearchResults(rows);
+          setIsSearching(false);
+        })
+        .catch(() => {
+          if (searchReqIdRef.current !== reqId) return;
+          setIsSearching(false);
+        });
+    }, 180);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [dbStatus, searchOpen, searchQuery]);
+
+  // Close dropdown on outside click
+  useEffect(() => {
+    const onMouseDown = (event: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(event.target as Node)
+      ) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
   }, []);
 
-  const handleUserSubmit = useCallback(
-    (event: FormEvent<HTMLFormElement>) => {
+  const handleSearchSubmit = useCallback(
+    async (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
-      const trimmed = userInput.trim();
-      if (!trimmed || !/^\d+$/.test(trimmed)) {
-        setInputError('Enter a non-negative integer user_id.');
+      const trimmed = searchQuery.trim();
+      setInputError(null);
+
+      if (!trimmed) {
+        setSearchOpen(true);
         return;
       }
-      const parsed = Number(trimmed);
-      if (!Number.isSafeInteger(parsed) || parsed < 0) {
-        setInputError('user_id must be a non-negative safe integer.');
-        return;
+
+      if (/^\d+$/.test(trimmed)) {
+        const parsed = Number(trimmed);
+        if (Number.isSafeInteger(parsed) && parsed >= 0) {
+          setIsSearching(true);
+          try {
+            const exact = await fetchPlaylistById(parsed);
+            setIsSearching(false);
+            if (exact) {
+              selectPlaylist(exact);
+              return;
+            }
+          } catch {
+            setIsSearching(false);
+          }
+        }
       }
-      selectUser(parsed);
+
+      setIsSearching(true);
+      try {
+        const matches = await searchPlaylists(trimmed, 12);
+        setIsSearching(false);
+        setSearchResults(matches);
+        if (matches.length === 1) {
+          selectPlaylist(matches[0]);
+        } else if (matches.length > 1) {
+          setSearchOpen(true);
+        } else {
+          setSearchOpen(false);
+          setInputError(`No indexed playlist matched "${trimmed}".`);
+        }
+      } catch (err) {
+        setIsSearching(false);
+        setInputError(err instanceof Error ? err.message : 'Playlist search failed.');
+      }
     },
-    [selectUser, userInput],
+    [searchQuery, selectPlaylist],
   );
 
-  const handlePickRandomUser = useCallback(async () => {
+  const handlePickRandomPlaylist = useCallback(async () => {
     if (isPickingRandom) return;
     setIsPickingRandom(true);
     setInputError(null);
 
     try {
-      const randomShard = Math.floor(Math.random() * 100);
-      const candidates = await fetchSampleUsers(randomShard, 10);
-      const filtered = candidates.filter((id) => id !== userId);
-      const pool = filtered.length > 0 ? filtered : candidates;
-
-      if (pool.length > 0) {
-        const picked = pool[Math.floor(Math.random() * pool.length)];
-        selectUser(picked);
-        setSampleUsers((prev) => (prev.includes(picked) ? prev : [picked, ...prev].slice(0, 20)));
+      const picked = await fetchRandomPlaylist(pid);
+      if (picked) {
+        selectPlaylist(picked);
         return;
       }
     } catch {
-      // Fall back to already loaded sample user pool
+      // Fallback to cached sample list
     } finally {
       setIsPickingRandom(false);
     }
 
-    const fallbackPool = sampleUsers.filter((id) => id !== userId);
-    const pool = fallbackPool.length > 0 ? fallbackPool : sampleUsers;
-    if (pool.length > 0) {
-      const picked = pool[Math.floor(Math.random() * pool.length)];
-      selectUser(picked);
+    const pool = samplePlaylists.filter((pl) => pl.pid !== pid);
+    const list = pool.length > 0 ? pool : samplePlaylists;
+    if (list.length > 0) {
+      selectPlaylist(list[Math.floor(Math.random() * list.length)]);
     }
-  }, [isPickingRandom, sampleUsers, selectUser, userId]);
+  }, [isPickingRandom, pid, samplePlaylists, selectPlaylist]);
 
   const handleJumpToSurprise = useCallback(() => {
     switchTab('surprise');
@@ -178,15 +268,15 @@ export default function App() {
     setFocusedArtistId(null);
   }, []);
 
-  const activeShard = useMemo(() => computeShard(userId), [userId]);
+  const activeShard = useMemo(() => computeShard(pid), [pid]);
 
-  const quickPickUsers = useMemo(() => {
-    const base = sampleUsers.slice(0, 10);
-    if (!base.includes(userId)) {
-      return [userId, ...base.slice(0, 9)];
+  const quickPickPlaylists = useMemo(() => {
+    const base = samplePlaylists.slice(0, 8);
+    if (activePlaylist && !base.some((p) => p.pid === activePlaylist.pid)) {
+      return [activePlaylist, ...base.slice(0, 7)];
     }
     return base;
-  }, [sampleUsers, userId]);
+  }, [samplePlaylists, activePlaylist]);
 
   return (
     <>
@@ -201,10 +291,10 @@ export default function App() {
                 <h1 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 700, letterSpacing: '-0.01em' }}>
                   RecoMusic
                 </h1>
-                <span className="badge badge-primary">Yambda-50M</span>
+                <span className="badge badge-primary">Spotify MPD</span>
               </div>
               <div className="text-muted" style={{ fontSize: '0.76rem' }}>
-                Item2Vec Recommendations · Serendipity Discovery · Artist UMAP
+                Playlist Continuation · Serendipity Discovery · Artist UMAP
               </div>
             </div>
           </div>
@@ -232,7 +322,7 @@ export default function App() {
             </span>
             {metrics && (
               <span className="telemetry-pill hide-sm">
-                {metrics.recsManifest.n_users.toLocaleString()} users ·{' '}
+                {metrics.recsManifest.n_playlists.toLocaleString()} playlists ·{' '}
                 {metrics.artistUmapManifest.n_artists.toLocaleString()} artists
               </span>
             )}
@@ -254,41 +344,130 @@ export default function App() {
           </div>
         )}
 
-        <section className="card user-bar" aria-label="User selection">
+        <section className="card user-bar" aria-label="Playlist selection">
           <div className="user-bar-top">
-            <form className="user-form" onSubmit={handleUserSubmit}>
-              <label htmlFor="global-user-id" className="flex items-center gap-xs text-secondary">
-                <UserCheck size={15} className="text-accent" />
-                <span style={{ fontWeight: 600, fontSize: '0.84rem' }}>User ID</span>
-              </label>
-              <input
-                id="global-user-id"
-                type="text"
-                inputMode="numeric"
-                className="input font-mono"
-                style={{ width: 136 }}
-                value={userInput}
-                onChange={(e) => setUserInput(e.target.value)}
-                placeholder="e.g. 10000"
-              />
-              <button type="submit" className="btn btn-primary">
-                Load User
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => void handlePickRandomUser()}
-                disabled={isPickingRandom}
-              >
-                <Shuffle size={14} />
-                {isPickingRandom ? 'Sampling...' : 'Random User'}
-              </button>
-            </form>
+            <div className="playlist-search-shell" ref={searchContainerRef}>
+              <form className="user-form" onSubmit={(e) => void handleSearchSubmit(e)}>
+                <div style={{ position: 'relative', flex: '1 1 220px' }}>
+                  <Search
+                    size={14}
+                    style={{
+                      position: 'absolute',
+                      left: '0.7rem',
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      color: 'var(--text-muted)',
+                      pointerEvents: 'none',
+                    }}
+                  />
+                  <input
+                    id="global-playlist-search"
+                    type="text"
+                    className="input"
+                    style={{ width: '100%', paddingLeft: '2.1rem', paddingRight: '2rem' }}
+                    value={searchQuery}
+                    onFocus={() => setSearchOpen(true)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setSearchOpen(true);
+                      if (inputError) setInputError(null);
+                    }}
+                    placeholder="Search playlists by title or PID (e.g. chill, rock)..."
+                    aria-label="Search playlists by title or PID"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setInputError(null);
+                      }}
+                      aria-label="Clear playlist search"
+                      style={{
+                        position: 'absolute',
+                        right: '0.45rem',
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        background: 'transparent',
+                        border: 'none',
+                        color: 'var(--text-muted)',
+                        cursor: 'pointer',
+                        padding: '0.2rem',
+                        display: 'inline-flex',
+                      }}
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+
+                <button type="submit" className="btn btn-primary" disabled={isSearching}>
+                  {isSearching ? 'Searching...' : 'Find'}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handlePickRandomPlaylist()}
+                  disabled={isPickingRandom || dbStatus !== 'ready'}
+                >
+                  <Shuffle size={14} />
+                  {isPickingRandom ? 'Sampling...' : 'Random Playlist'}
+                </button>
+              </form>
+
+              {searchOpen && (searchResults.length > 0 || isSearching) && (
+                <div className="playlist-search-results" role="listbox" aria-label="Matching playlists">
+                  {isSearching && searchResults.length === 0 ? (
+                    <div className="text-muted" style={{ padding: '0.6rem 0.75rem', fontSize: '0.8rem' }}>
+                      Querying playlists_index.parquet...
+                    </div>
+                  ) : (
+                    searchResults.map((pl) => (
+                      <button
+                        key={pl.pid}
+                        type="button"
+                        role="option"
+                        aria-selected={pl.pid === pid}
+                        className={`playlist-search-option ${pl.pid === pid ? 'is-active' : ''}`}
+                        onClick={() => selectPlaylist(pl)}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontWeight: 600,
+                              fontSize: '0.84rem',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {pl.name}
+                          </div>
+                          <div className="text-muted font-mono" style={{ fontSize: '0.72rem' }}>
+                            PID #{pl.pid} · {pl.num_tracks} tracks · {pl.num_artists} artists
+                          </div>
+                        </div>
+                        <span className="badge font-mono">
+                          <Users size={11} />
+                          {pl.num_followers.toLocaleString()}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
 
             <div className="flex items-center gap-sm flex-wrap">
               <span className="telemetry-pill">
+                <ListMusic size={13} className="text-accent" />
+                <strong className="text-primary">
+                  {activePlaylist ? activePlaylist.name : `Playlist #${pid}`}
+                </strong>
+              </span>
+              <span className="telemetry-pill">
                 <Hash size={12} className="text-accent" />
-                Active: <strong className="text-primary">{userId}</strong>
+                PID <strong className="text-primary">{pid}</strong>
               </span>
               <span className="telemetry-pill">
                 Shard: <strong className="text-surprise">part-{activeShard}.parquet</strong>
@@ -304,19 +483,53 @@ export default function App() {
 
           <div className="user-chips">
             <span className="text-muted" style={{ fontSize: '0.74rem', marginRight: '0.2rem' }}>
-              Sample users:
+              Popular playlists:
             </span>
-            {quickPickUsers.map((id) => (
+            {quickPickPlaylists.map((pl) => (
               <button
-                key={id}
+                key={pl.pid}
                 type="button"
-                className={`user-chip ${id === userId ? 'user-chip-active' : ''}`}
-                onClick={() => selectUser(id)}
+                className={`user-chip ${pl.pid === pid ? 'user-chip-active' : ''}`}
+                onClick={() => selectPlaylist(pl)}
+                title={`PID #${pl.pid} · ${pl.num_tracks} tracks · ${pl.num_followers.toLocaleString()} followers`}
               >
-                #{id}
+                {pl.name}
               </button>
             ))}
           </div>
+
+          {activePlaylist && activePlaylist.seed_tracks.length > 0 && (
+            <div className="playlist-seed-strip">
+              <div className="flex items-center justify-between gap-sm flex-wrap">
+                <span className="text-secondary flex items-center gap-xs" style={{ fontSize: '0.76rem' }}>
+                  <Music size={13} className="text-accent" />
+                  <strong>Seed tracks in &ldquo;{activePlaylist.name}&rdquo;</strong>
+                  <span className="text-muted font-mono">
+                    ({activePlaylist.num_tracks} tracks · {activePlaylist.num_artists} artists ·{' '}
+                    {activePlaylist.num_followers.toLocaleString()} followers)
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ padding: '0.15rem 0.45rem', fontSize: '0.74rem' }}
+                  onClick={() => setShowSeedTracks((v) => !v)}
+                >
+                  {showSeedTracks ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                  {showSeedTracks ? 'Hide seeds' : 'Show seeds'}
+                </button>
+              </div>
+              {showSeedTracks && (
+                <div className="playlist-seed-chips">
+                  {activePlaylist.seed_tracks.map((label, idx) => (
+                    <span key={`${activePlaylist.pid}-seed-${idx}`} className="playlist-seed-chip" title={label}>
+                      {label}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         <nav className="tab-nav" aria-label="Explorer views">
@@ -355,19 +568,22 @@ export default function App() {
 
         <section style={{ display: activeTab === 'recs' ? 'block' : 'none' }}>
           <Recos
-            userId={userId}
+            pid={pid}
+            playlist={activePlaylist}
             metrics={metrics}
-            onPickRandomUser={() => void handlePickRandomUser()}
+            onPickRandomPlaylist={() => void handlePickRandomPlaylist()}
             onJumpToSurprise={handleJumpToSurprise}
+            onLocateArtist={handleLocateArtist}
           />
         </section>
 
         {visitedTabs.surprise && (
           <section style={{ display: activeTab === 'surprise' ? 'block' : 'none' }}>
             <Surprise
-              userId={userId}
+              pid={pid}
+              playlist={activePlaylist}
               metrics={metrics}
-              onPickRandomUser={() => void handlePickRandomUser()}
+              onPickRandomPlaylist={() => void handlePickRandomPlaylist()}
               onLocateArtist={handleLocateArtist}
               onLocateAllArtists={handleLocateAllArtists}
             />
@@ -395,15 +611,18 @@ export default function App() {
             </span>
             <span className="mono">
               {metrics
-                ? `${metrics.recsManifest.n_users.toLocaleString()} users · ${metrics.artistUmapManifest.n_artists.toLocaleString()} artists · ${metrics.recsManifest.n_partitions} shards`
-                : '8,959 users · 132,864 artists · 100 shards'}
+                ? `${metrics.recsManifest.n_playlists.toLocaleString()} playlists · ${metrics.artistUmapManifest.n_artists.toLocaleString()} artists · ${metrics.recsManifest.n_partitions} shards`
+                : 'Spotify MPD · 100 shards'}
             </span>
           </div>
 
           {metrics && (
             <div className="flex items-center gap-sm flex-wrap mono">
               <span className="badge">
-                Item2Vec NDCG@10: {metrics.item2vecMetrics.metrics.ndcg10.toFixed(5)}
+                Item2Vec R-Prec: {metrics.item2vecMetrics.metrics.r_precision.toFixed(5)}
+              </span>
+              <span className="badge">
+                NDCG@10: {metrics.item2vecMetrics.metrics.ndcg10.toFixed(5)}
               </span>
               <span className="badge badge-surprise">
                 Surprise Novelty@10: {metrics.surpriseMetrics.validation.at_10.surprise.novelty_at_10.toFixed(4)}

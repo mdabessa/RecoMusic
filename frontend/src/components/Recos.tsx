@@ -7,24 +7,33 @@ import {
   Copy,
   Database,
   Disc3,
+  ListMusic,
+  MapPin,
   RefreshCw,
   Rows3,
   Search,
   Shuffle,
   Sparkles,
-  User,
   X,
 } from 'lucide-react';
 import { computeShard, fetchRecs } from '../lib/duckdb';
 import type { QueryResult, RecRow, RecosProps } from '../types';
 import './Recos.css';
 
-function safeComputeShard(userId: number): string {
+function safeComputeShard(pid: number): string {
   try {
-    return computeShard(userId);
+    return computeShard(pid);
   } catch {
     return '---';
   }
+}
+
+function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '—';
+  const totalSec = Math.round(ms / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
 function getRankClass(rank: number): string {
@@ -35,10 +44,12 @@ function getRankClass(rank: number): string {
 }
 
 export function Recos({
-  userId,
+  pid,
+  playlist,
   metrics,
-  onPickRandomUser,
+  onPickRandomPlaylist,
   onJumpToSurprise,
+  onLocateArtist,
 }: RecosProps) {
   const [result, setResult] = useState<QueryResult<RecRow> | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -52,7 +63,7 @@ export function Recos({
     setLoading(true);
     setError(null);
 
-    fetchRecs(userId)
+    fetchRecs(pid)
       .then((res) => {
         if (cancelled) return;
         setResult(res);
@@ -69,14 +80,14 @@ export function Recos({
     return () => {
       cancelled = true;
     };
-  }, [userId, retryNonce]);
+  }, [pid, retryNonce]);
 
   useEffect(() => {
     setCopiedTrackId(null);
-  }, [userId]);
+  }, [pid]);
 
   const rows = result?.rows ?? [];
-  const activeShard = result?.shard ?? safeComputeShard(userId);
+  const activeShard = result?.shard ?? safeComputeShard(pid);
   const shardPath = `recs/part-${activeShard}.parquet`;
 
   const maxScore = useMemo(() => {
@@ -85,37 +96,44 @@ export function Recos({
   }, [rows]);
 
   const filteredRows = useMemo(() => {
-    const query = trackFilter.trim();
+    const query = trackFilter.trim().toLowerCase();
     if (!query) return rows;
-    return rows.filter((row) => String(row.item_id).includes(query));
+    return rows.filter(
+      (row) =>
+        row.track_name.toLowerCase().includes(query) ||
+        row.artist_name.toLowerCase().includes(query) ||
+        row.album_name.toLowerCase().includes(query) ||
+        String(row.track_id).includes(query),
+    );
   }, [rows, trackFilter]);
 
   const hyperparams = metrics?.item2vecMetrics.hyperparams;
   const evalMetrics = metrics?.item2vecMetrics.metrics;
   const vocabSize = metrics?.item2vecMetrics.vocab_size;
-  const totalPrecomputedUsers = metrics?.recsManifest.n_users ?? 8959;
+  const totalPlaylists = metrics?.recsManifest.n_playlists;
+  const playlistLabel = playlist ? `"${playlist.name}"` : `Playlist #${pid}`;
 
-  const handleCopyTrackId = async (itemId: number) => {
+  const handleCopyTrack = async (row: RecRow) => {
     try {
-      await navigator.clipboard.writeText(String(itemId));
-      setCopiedTrackId(itemId);
+      await navigator.clipboard.writeText(`${row.track_name} — ${row.artist_name} (${row.track_uri})`);
+      setCopiedTrackId(row.track_id);
       window.setTimeout(() => {
-        setCopiedTrackId((current) => (current === itemId ? null : current));
+        setCopiedTrackId((current) => (current === row.track_id ? null : current));
       }, 1600);
     } catch {
-      // Clipboard may be unavailable in non-secure contexts; ignore silently.
+      // Clipboard may be unavailable in non-secure contexts
     }
   };
 
   return (
-    <section className="card card-accent recos-panel" aria-label="Personalized Baseline Recommendations">
+    <section className="card card-accent recos-panel" aria-label="Playlist Continuation Recommendations">
       <div className="recos-header">
         <div className="recos-title-block">
           <div className="recos-title-row">
             <span className="recos-icon-wrap" aria-hidden="true">
               <Disc3 size={18} />
             </span>
-            <h2 className="recos-title">Personalized Baseline Recommendations</h2>
+            <h2 className="recos-title">Playlist Continuation Recommendations</h2>
             <span className="badge badge-primary">Item2Vec · Top 20</span>
           </div>
           <p className="recos-subtitle">
@@ -123,7 +141,7 @@ export function Recos({
             <span className="font-mono">
               dim={hyperparams?.dim ?? 64}, window={hyperparams?.window ?? 10}, epochs={hyperparams?.epochs ?? 10}
             </span>
-            ) scored by cosine similarity against User <span className="font-mono">#{userId}</span>&apos;s listening history.
+            ) scored by cosine similarity against <strong className="text-primary">{playlistLabel}</strong>.
           </p>
         </div>
 
@@ -139,8 +157,8 @@ export function Recos({
       {/* Live DuckDB Telemetry Strip */}
       <div className="recos-telemetry-strip" aria-label="DuckDB query telemetry">
         <span className="telemetry-pill">
-          <User size={13} className="text-accent" />
-          <span>User #{userId}</span>
+          <ListMusic size={13} className="text-accent" />
+          <span>PID #{pid}</span>
         </span>
         <span className="telemetry-pill" title={result?.sourceUrl}>
           <Database size={13} className="text-accent" />
@@ -152,25 +170,32 @@ export function Recos({
         </span>
         <span className="telemetry-pill">
           <Rows3 size={13} className="text-secondary" />
-          <span>{loading ? 'loading rows' : `${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`}</span>
+          <span>{loading ? 'loading rows' : `${rows.length} ${rows.length === 1 ? 'track' : 'tracks'}`}</span>
         </span>
       </div>
 
       {/* Item2Vec Evaluation Summary Strip */}
       <div className="recos-eval-grid" aria-label="Item2Vec offline evaluation metrics">
         <div className="recos-eval-tile">
+          <span className="recos-eval-label">R-Precision</span>
+          <span className="recos-eval-value font-mono">
+            {evalMetrics ? evalMetrics.r_precision.toFixed(5) : '—'}
+          </span>
+          <span className="recos-eval-hint">Held-out continuation recovery</span>
+        </div>
+        <div className="recos-eval-tile">
           <span className="recos-eval-label">Precision@10</span>
           <span className="recos-eval-value font-mono">
             {evalMetrics ? evalMetrics.p10.toFixed(5) : '—'}
           </span>
-          <span className="recos-eval-hint">Offline top-10 hit precision</span>
+          <span className="recos-eval-hint">Top-10 continuation hit precision</span>
         </div>
         <div className="recos-eval-tile">
           <span className="recos-eval-label">Recall@10</span>
           <span className="recos-eval-value font-mono">
             {evalMetrics ? evalMetrics.r10.toFixed(5) : '—'}
           </span>
-          <span className="recos-eval-hint">Relevant holdout coverage</span>
+          <span className="recos-eval-hint">Held-out track coverage</span>
         </div>
         <div className="recos-eval-tile">
           <span className="recos-eval-label">NDCG@10</span>
@@ -180,19 +205,13 @@ export function Recos({
           <span className="recos-eval-hint">Rank-discounted relevance</span>
         </div>
         <div className="recos-eval-tile">
-          <span className="recos-eval-label">Vocab Size</span>
+          <span className="recos-eval-label">Vocab · Eval</span>
           <span className="recos-eval-value font-mono">
             {vocabSize !== undefined ? vocabSize.toLocaleString('en-US') : '—'}
           </span>
-          <span className="recos-eval-hint">Embedded Yambda tracks</span>
-        </div>
-        <div className="recos-eval-tile">
-          <span className="recos-eval-label">Eval Users Sampled</span>
-          <span className="recos-eval-value font-mono">
-            {evalMetrics ? evalMetrics.eval_users_sampled.toLocaleString('en-US') : '—'}
-          </span>
           <span className="recos-eval-hint">
-            Of {totalPrecomputedUsers.toLocaleString('en-US')} precomputed users
+            {evalMetrics ? `${evalMetrics.eval_playlists.toLocaleString()} eval playlists` : 'Embedded tracks'}
+            {totalPlaylists ? ` · ${totalPlaylists.toLocaleString()} served` : ''}
           </span>
         </div>
       </div>
@@ -204,10 +223,11 @@ export function Recos({
             <thead>
               <tr>
                 <th>Rank</th>
-                <th>Track ID</th>
-                <th>Cosine Score</th>
-                <th>Relative Strength</th>
-                <th className="hide-sm">Action</th>
+                <th>Track / Album</th>
+                <th>Artist</th>
+                <th className="hide-sm">Length</th>
+                <th>Similarity</th>
+                <th className="hide-sm">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -217,16 +237,19 @@ export function Recos({
                     <div className="skeleton" style={{ width: '2.5rem', height: '1.35rem' }} />
                   </td>
                   <td>
-                    <div className="skeleton" style={{ width: '6.5rem', height: '1rem' }} />
+                    <div className="skeleton" style={{ width: '13rem', height: '1.1rem' }} />
                   </td>
                   <td>
-                    <div className="skeleton" style={{ width: '4.5rem', height: '1rem' }} />
-                  </td>
-                  <td>
-                    <div className="skeleton" style={{ width: '100%', height: '0.5rem' }} />
+                    <div className="skeleton" style={{ width: '8rem', height: '1rem' }} />
                   </td>
                   <td className="hide-sm">
-                    <div className="skeleton" style={{ width: '4.25rem', height: '1.5rem' }} />
+                    <div className="skeleton" style={{ width: '2.7rem', height: '1rem' }} />
+                  </td>
+                  <td>
+                    <div className="skeleton" style={{ width: '9rem', height: '0.6rem' }} />
+                  </td>
+                  <td className="hide-sm">
+                    <div className="skeleton" style={{ width: '5rem', height: '1.5rem' }} />
                   </td>
                 </tr>
               ))}
@@ -252,31 +275,31 @@ export function Recos({
               <RefreshCw size={15} />
               <span>Retry Query</span>
             </button>
-            <button type="button" className="btn" onClick={onPickRandomUser}>
+            <button type="button" className="btn" onClick={onPickRandomPlaylist}>
               <Shuffle size={15} />
-              <span>Pick Random Valid User</span>
+              <span>Pick Random Playlist</span>
             </button>
           </div>
         </div>
       )}
 
-      {/* Empty-User State */}
+      {/* Empty State */}
       {!loading && !error && rows.length === 0 && (
         <div className="recos-state-box">
           <span className="recos-state-icon text-accent">
-            <User size={20} />
+            <ListMusic size={20} />
           </span>
           <h3 className="recos-state-title">
-            No precomputed baseline recommendations for User #{userId}
+            No precomputed continuation tracks for Playlist #{pid}
           </h3>
           <p className="recos-state-desc">
             Shard <span className="font-mono">{shardPath}</span> (derived via{' '}
-            <span className="font-mono">(user_id // 100) % 100</span>) returned <span className="font-mono">0</span> rows.
-            Only <span className="font-mono">{totalPrecomputedUsers.toLocaleString('en-US')}</span> active evaluation users have precomputed top-20 lists.
+            <span className="font-mono">pid % 100</span>) returned <span className="font-mono">0</span> rows.
+            Try picking another playlist from the search bar or random sampler.
           </p>
-          <button type="button" className="btn btn-primary" onClick={onPickRandomUser}>
+          <button type="button" className="btn btn-primary" onClick={onPickRandomPlaylist}>
             <Shuffle size={15} />
-            <span>Pick Random Valid User</span>
+            <span>Pick Random Playlist</span>
           </button>
         </div>
       )}
@@ -289,10 +312,9 @@ export function Recos({
               <Search size={14} className="recos-search-icon" />
               <input
                 type="text"
-                inputMode="numeric"
-                className="input recos-search-input font-mono"
-                placeholder="Filter by Track ID..."
-                aria-label="Filter recommendations by Track ID"
+                className="input recos-search-input"
+                placeholder="Filter by track, artist, or album..."
+                aria-label="Filter recommendations by track, artist, or album"
                 value={trackFilter}
                 onChange={(e) => setTrackFilter(e.target.value)}
               />
@@ -300,7 +322,7 @@ export function Recos({
                 <button
                   type="button"
                   className="recos-search-clear"
-                  aria-label="Clear track ID filter"
+                  aria-label="Clear filter"
                   onClick={() => setTrackFilter('')}
                 >
                   <X size={14} />
@@ -322,7 +344,7 @@ export function Recos({
           {filteredRows.length === 0 ? (
             <div className="recos-state-box">
               <p className="recos-state-desc">
-                No tracks in User <span className="font-mono">#{userId}</span>&apos;s top-20 match{' '}
+                No tracks in <strong className="text-primary">{playlistLabel}</strong>&apos;s top-20 match{' '}
                 <span className="font-mono">&quot;{trackFilter}&quot;</span>.
               </p>
               <button type="button" className="btn" onClick={() => setTrackFilter('')}>
@@ -335,27 +357,47 @@ export function Recos({
                 <thead>
                   <tr>
                     <th>Rank</th>
-                    <th>Track ID</th>
+                    <th>Track &amp; Album</th>
+                    <th>Artist</th>
+                    <th className="hide-sm">Duration</th>
                     <th>Cosine Score</th>
-                    <th>Relative to Top-1</th>
-                    <th>Copy</th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filteredRows.map((row) => {
                     const relativePct =
                       maxScore > 0 ? Math.max(0, Math.min(100, (row.score / maxScore) * 100)) : 0;
-                    const isCopied = copiedTrackId === row.item_id;
+                    const isCopied = copiedTrackId === row.track_id;
 
                     return (
-                      <tr key={`${row.rank}-${row.item_id}`}>
+                      <tr key={`${row.rank}-${row.track_id}`}>
                         <td>
                           <span className={getRankClass(row.rank)}>#{row.rank}</span>
                         </td>
-                        <td className="font-mono">{row.item_id}</td>
-                        <td className="font-mono">{row.score.toFixed(4)}</td>
+                        <td>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+                            <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                              {row.track_name}
+                            </span>
+                            <span className="text-muted" style={{ fontSize: '0.76rem' }}>
+                              {row.album_name}
+                            </span>
+                          </div>
+                        </td>
+                        <td>
+                          <span style={{ color: '#ddd6fe', fontWeight: 500 }}>
+                            {row.artist_name}
+                          </span>
+                        </td>
+                        <td className="font-mono text-secondary hide-sm">
+                          {formatDuration(row.duration_ms)}
+                        </td>
                         <td>
                           <div className="recos-score-cell">
+                            <span className="font-mono" style={{ minWidth: '3.4rem' }}>
+                              {row.score.toFixed(4)}
+                            </span>
                             <div
                               className="meter-track recos-score-meter"
                               title={`${relativePct.toFixed(1)}% of top recommendation score`}
@@ -365,30 +407,38 @@ export function Recos({
                                 style={{ width: `${relativePct.toFixed(1)}%` }}
                               />
                             </div>
-                            <span className="font-mono recos-score-pct">
-                              {relativePct.toFixed(0)}%
-                            </span>
                           </div>
                         </td>
                         <td>
-                          <button
-                            type="button"
-                            className="btn btn-ghost recos-copy-btn"
-                            onClick={() => void handleCopyTrackId(row.item_id)}
-                            aria-label={`Copy Track ID ${row.item_id}`}
-                          >
-                            {isCopied ? (
-                              <>
-                                <Check size={13} className="text-success" />
-                                <span className="text-success">Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy size={13} />
-                                <span>Copy</span>
-                              </>
-                            )}
-                          </button>
+                          <div className="flex items-center gap-xs">
+                            <button
+                              type="button"
+                              className="btn btn-ghost recos-copy-btn"
+                              onClick={() => onLocateArtist(row.artist_id)}
+                              title={`Locate ${row.artist_name} on Artist Map`}
+                            >
+                              <MapPin size={13} className="text-coral" />
+                              <span className="hide-sm">Map</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost recos-copy-btn"
+                              onClick={() => void handleCopyTrack(row)}
+                              aria-label={`Copy ${row.track_name}`}
+                            >
+                              {isCopied ? (
+                                <>
+                                  <Check size={13} className="text-success" />
+                                  <span className="text-success hide-sm">Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy size={13} />
+                                  <span className="hide-sm">Copy</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );

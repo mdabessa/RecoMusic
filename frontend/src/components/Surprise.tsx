@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Clock,
   Compass,
   Database,
+  Disc,
   Flame,
   MapPin,
   RefreshCw,
@@ -22,12 +24,20 @@ function clampPct(value: number): number {
   return Math.max(0, Math.min(1, value)) * 100;
 }
 
-function safeComputeShard(userId: number): string | null {
+function safeComputeShard(pid: number): string | null {
   try {
-    return computeShard(userId);
+    return computeShard(pid);
   } catch {
     return null;
   }
+}
+
+function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '—';
+  const totalSec = Math.round(ms / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
 function formatMetric(value: number | undefined, decimals = 4): string {
@@ -62,9 +72,10 @@ function formatLift(baseline: number | undefined, surprise: number | undefined, 
 }
 
 export function Surprise({
-  userId,
+  pid,
+  playlist,
   metrics,
-  onPickRandomUser,
+  onPickRandomPlaylist,
   onLocateArtist,
   onLocateAllArtists,
 }: SurpriseProps) {
@@ -79,13 +90,13 @@ export function Surprise({
   const requestIdRef = useRef<number>(0);
 
   const loadSurprise = useCallback(
-    async (targetUserId: number, triggerReveal: boolean) => {
+    async (targetPid: number, triggerReveal: boolean) => {
       const reqId = ++requestIdRef.current;
       setLoading(true);
       setError(null);
 
       try {
-        const res = await fetchSurprise(targetUserId);
+        const res = await fetchSurprise(targetPid);
         if (requestIdRef.current !== reqId) return;
         setResult(res);
         setLoading(false);
@@ -106,11 +117,12 @@ export function Surprise({
 
   useEffect(() => {
     setJustRevealed(false);
-    void loadSurprise(userId, false);
-  }, [userId, loadSurprise]);
+    void loadSurprise(pid, false);
+  }, [pid, loadSurprise]);
 
   const rows = result?.rows ?? [];
-  const activeShard = result?.shard ?? safeComputeShard(userId) ?? '---';
+  const activeShard = result?.shard ?? safeComputeShard(pid) ?? '---';
+  const playlistLabel = playlist ? `"${playlist.name}"` : `Playlist #${pid}`;
 
   const weights = metrics?.surpriseManifest?.weights ??
     metrics?.surpriseMetrics?.weights ?? {
@@ -142,7 +154,7 @@ export function Surprise({
     const ids = new Set<number>();
     for (const row of rows) {
       if (row.is_serendipitous) {
-        ids.add(row.item_id);
+        ids.add(row.track_id);
         if (ids.size >= 3) break;
       }
     }
@@ -168,12 +180,12 @@ export function Surprise({
   }, [rows, filterMode, sortMode]);
 
   const handleBreakBubble = () => {
-    void loadSurprise(userId, true);
+    void loadSurprise(pid, true);
   };
 
   const val10 = metrics?.surpriseMetrics?.validation?.at_10;
   const candidatePool =
-    metrics?.surpriseManifest?.candidate_pool ?? metrics?.surpriseMetrics?.candidate_pool ?? 100;
+    metrics?.surpriseManifest?.candidate_pool ?? metrics?.surpriseMetrics?.candidate_pool ?? 150;
 
   return (
     <section className="surprise-root" aria-label="Out-of-Bubble Serendipity Discovery">
@@ -187,12 +199,12 @@ export function Surprise({
               </span>
               <div>
                 <h2 className="surprise-heading">
-                  Out-of-Bubble Serendipity · User{' '}
-                  <span className="font-mono text-surprise">#{userId}</span>
+                  Out-of-Bubble Serendipity ·{' '}
+                  <span className="text-surprise">{playlistLabel}</span>
                 </h2>
                 <p className="surprise-subtitle">
-                  Re-ranked from top-{candidatePool} Item2Vec candidates to surface tracks that balance
-                  listener relevance with high novelty and artist diversity.
+                  Re-ranked from top-{candidatePool} Item2Vec candidates to surface unseen-artist tracks
+                  balancing relevance with novelty and intra-playlist diversity.
                 </p>
               </div>
             </div>
@@ -213,9 +225,9 @@ export function Surprise({
               Take me out of my bubble
             </button>
 
-            <button type="button" className="btn" onClick={onPickRandomUser}>
+            <button type="button" className="btn" onClick={onPickRandomPlaylist}>
               <Shuffle size={15} />
-              Surprise a random user
+              Surprise a random playlist
             </button>
 
             <button
@@ -234,7 +246,7 @@ export function Surprise({
         <div className="surprise-telemetry-row">
           <span className="telemetry-pill">
             <Database size={13} className="text-surprise" />
-            surprise/part-{activeShard}.parquet
+            surprise/part-{activeShard}.parquet (PID #{pid})
           </span>
           <span className="telemetry-pill">
             {loading
@@ -282,7 +294,7 @@ export function Surprise({
           </span>
           <span className="text-muted font-mono" style={{ fontSize: '0.74rem' }}>
             {metrics?.surpriseMetrics
-              ? `${metrics.surpriseMetrics.eval_users.toLocaleString()} eval users · pool=${candidatePool}`
+              ? `${metrics.surpriseMetrics.eval_playlists.toLocaleString()} eval playlists · pool=${candidatePool}`
               : 'Loading validation metrics…'}
           </span>
         </div>
@@ -432,7 +444,7 @@ export function Surprise({
                 <div className="skeleton" style={{ width: '54px', height: '24px' }} />
                 <div className="skeleton" style={{ width: '74px', height: '28px' }} />
               </div>
-              <div className="skeleton" style={{ width: '100%', height: '48px' }} />
+              <div className="skeleton" style={{ width: '100%', height: '56px' }} />
               <div className="skeleton" style={{ width: '100%', height: '14px' }} />
               <div className="skeleton" style={{ width: '100%', height: '14px' }} />
               <div className="skeleton" style={{ width: '100%', height: '14px' }} />
@@ -455,31 +467,30 @@ export function Surprise({
               <RefreshCw size={15} />
               Retry query
             </button>
-            <button type="button" className="btn" onClick={onPickRandomUser}>
+            <button type="button" className="btn" onClick={onPickRandomPlaylist}>
               <Shuffle size={15} />
-              Surprise a random user
+              Surprise a random playlist
             </button>
           </div>
         </div>
       )}
 
-      {/* Empty User State */}
+      {/* Empty State */}
       {!loading && !error && rows.length === 0 && (
         <div className="card surprise-state-card">
           <div className="surprise-state-icon text-surprise">
             <Compass size={24} />
           </div>
           <h3 className="surprise-state-title">
-            No serendipity picks found for User <span className="font-mono">#{userId}</span>
+            No serendipity picks found for Playlist <span className="font-mono">#{pid}</span>
           </h3>
           <p className="surprise-state-desc">
             Shard <span className="font-mono">surprise/part-{activeShard}.parquet</span> returned 0
-            rows for this user ID. Pick a random user from the precomputed cohort to explore
-            out-of-bubble discoveries.
+            rows for this playlist ID. Pick another playlist to explore out-of-bubble discoveries.
           </p>
-          <button type="button" className="btn btn-surprise" onClick={onPickRandomUser}>
+          <button type="button" className="btn btn-surprise" onClick={onPickRandomPlaylist}>
             <Shuffle size={16} />
-            Surprise a random user
+            Surprise a random playlist
           </button>
         </div>
       )}
@@ -489,8 +500,7 @@ export function Surprise({
         <div className="card surprise-state-card">
           <h3 className="surprise-state-title">No tracks match this filter</h3>
           <p className="surprise-state-desc">
-            User <span className="font-mono">#{userId}</span> has {rows.length} recommendations,
-            but none match the selected filter.
+            {playlistLabel} has {rows.length} recommendations, but none match the selected filter.
           </p>
           <button type="button" className="btn" onClick={() => setFilterMode('all')}>
             Show all ({rows.length})
@@ -502,7 +512,7 @@ export function Surprise({
       {!loading && !error && visibleRows.length > 0 && (
         <div key={revealTick} className="surprise-grid">
           {visibleRows.map((row, idx) => {
-            const isSpotlight = justRevealed && topSerendipitousIds.has(row.item_id);
+            const isSpotlight = justRevealed && topSerendipitousIds.has(row.track_id);
             const cardClasses = [
               'card',
               'surprise-track-card',
@@ -515,14 +525,20 @@ export function Surprise({
 
             return (
               <article
-                key={`${row.user_id}-${row.item_id}-${row.rank}`}
+                key={`${row.pid}-${row.track_id}-${row.rank}`}
                 className={cardClasses}
                 style={revealTick > 0 ? { animationDelay: `${Math.min(idx * 28, 360)}ms` } : undefined}
               >
                 <div className="surprise-card-header">
-                  <span className={`surprise-rank-badge font-mono ${row.rank <= 3 ? 'is-top' : ''}`}>
-                    #{row.rank}
-                  </span>
+                  <div className="flex items-center gap-xs">
+                    <span className={`surprise-rank-badge font-mono ${row.rank <= 3 ? 'is-top' : ''}`}>
+                      #{row.rank}
+                    </span>
+                    <span className="telemetry-pill" style={{ padding: '0.16rem 0.5rem', fontSize: '0.7rem' }}>
+                      <Clock size={11} />
+                      {formatDuration(row.duration_ms)}
+                    </span>
+                  </div>
 
                   <div className="surprise-score-box">
                     <span className="surprise-score-label">Serendipity Score</span>
@@ -530,15 +546,43 @@ export function Surprise({
                   </div>
                 </div>
 
-                <div className="surprise-ids-row">
-                  <div className="surprise-id-cell">
-                    <span className="surprise-id-label">Track ID</span>
-                    <span className="surprise-id-val font-mono">#{row.item_id}</span>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.28rem',
+                    padding: '0.65rem 0.75rem',
+                    borderRadius: 'var(--radius-md)',
+                    background: 'var(--bg-canvas)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: '0.95rem',
+                      fontWeight: 700,
+                      color: 'var(--text-primary)',
+                      lineHeight: 1.3,
+                    }}
+                    title={row.track_name}
+                  >
+                    {row.track_name}
                   </div>
-                  <div className="surprise-id-cell">
-                    <span className="surprise-id-label">Artist ID</span>
-                    <span className="surprise-id-val font-mono text-surprise">
-                      #{row.artist_id}
+                  <div
+                    className="text-surprise"
+                    style={{ fontSize: '0.84rem', fontWeight: 600 }}
+                    title={`Artist ID #${row.artist_id}`}
+                  >
+                    {row.artist_name}
+                  </div>
+                  <div
+                    className="text-muted flex items-center gap-xs"
+                    style={{ fontSize: '0.75rem' }}
+                    title={row.album_name}
+                  >
+                    <Disc size={12} style={{ flexShrink: 0 }} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {row.album_name}
                     </span>
                   </div>
                 </div>
@@ -605,7 +649,7 @@ export function Surprise({
                     onClick={() => onLocateArtist(row.artist_id)}
                   >
                     <MapPin size={14} className="text-coral" />
-                    Locate on Map
+                    Locate {row.artist_name} on Map
                   </button>
                 </div>
               </article>

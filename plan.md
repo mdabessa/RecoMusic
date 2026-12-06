@@ -230,14 +230,14 @@ RecoMusic/
 ### Phase 4.5 — Spotify MPD Migration
 
 - [x] Update `plan.md` and author `docs/spotify-migration.md` migration blueprint
-- [ ] Acquire Spotify MPD slices into `data/raw/mpd/` (Kaggle CLI `himanshuwagh/spotify-million` or AIcrowd) + optional audio features (`ozefe/spotify_audio_features`)
-- [ ] Migrate `01_ingest.py`: parse/stream MPD slices into normalized Parquet (`data/raw/spotify/{playlists,playlist_tracks,tracks,artists}.parquet`, optional `audio_features.parquet`)
-- [ ] Migrate `02_item2vec.py`: train Item2Vec on playlist sequences; evaluate zero-leakage playlist continuation (`R-Precision`, `p@10`, `r@10`, `NDCG@10`)
-- [ ] Migrate `03_umap_artists.py`: weighted-mean Item2Vec artist vectors → UMAP 2D with real `artist_name` and `top_tracks` titles
-- [ ] Migrate `04_recs.py` & `05_surprise.py`: export `playlists_index.parquet` + `pid % 100` sharded `recs/` and `surprise/` with `track_name`, `artist_name`, `album_name`, `duration_ms`
-- [ ] Migrate frontend (`types.ts`, `duckdb.ts`, `App.tsx`, `Recos.tsx`, `Surprise.tsx`, `ArtistMap.tsx`) to playlist search by title, real track/artist/album names, artist-name search on map, and `pid % 100` sharding
-- [ ] Update `README.md` (architecture, schema, new Spotify MPD evaluation results)
-- [ ] **Milestone: full Spotify MPD site running on localhost with real track, artist, and playlist names**
+- [x] Acquire Spotify MPD slices into `data/raw/mpd/` (Kaggle CLI `himanshuwagh/spotify-million` or AIcrowd) + optional audio features (`ozefe/spotify_audio_features`)
+- [x] Migrate `01_ingest.py`: parse/stream MPD slices into normalized Parquet (`data/raw/spotify/{playlists,playlist_tracks,tracks,artists}.parquet`, optional `audio_features.parquet`)
+- [x] Migrate `02_item2vec.py`: train Item2Vec on playlist sequences; evaluate zero-leakage playlist continuation (`R-Precision`, `p@10`, `r@10`, `NDCG@10`)
+- [x] Migrate `03_umap_artists.py`: weighted-mean Item2Vec artist vectors → UMAP 2D with real `artist_name` and `top_tracks` titles
+- [x] Migrate `04_recs.py` & `05_surprise.py`: export `playlists_index.parquet` + `pid % 100` sharded `recs/` and `surprise/` with `track_name`, `artist_name`, `album_name`, `duration_ms`
+- [x] Migrate frontend (`types.ts`, `duckdb.ts`, `App.tsx`, `Recos.tsx`, `Surprise.tsx`, `ArtistMap.tsx`) to playlist search by title, real track/artist/album names, artist-name search on map, and `pid % 100` sharding
+- [x] Update `README.md` (architecture, schema, new Spotify MPD evaluation results)
+- [x] **Milestone: full Spotify MPD site running on localhost with real track, artist, and playlist names**
 
 ### Phase 5 — AWS Deploy
 

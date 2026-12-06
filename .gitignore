@@ -188,4 +188,6 @@ pyrightconfig.json
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
+!/frontend/src/lib/
+!/frontend/src/lib/**
 

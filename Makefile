@@ -9,8 +9,10 @@ TF_DIR       := infra/terraform
 FRONTEND_DIR := frontend
 DIST_DIR     := $(FRONTEND_DIR)/dist
 AWS_REGION   ?= us-east-1
+MPD_SLICES   ?= 50
+KAGGLE_BIN   ?= ./venv/bin/kaggle
 
-.PHONY: help build smoke ingest item2vec artist-map recs surprise pipeline logs stop frontend up down deploy invalidate cost clean \
+.PHONY: help build smoke download-mpd ingest item2vec artist-map recs surprise pipeline logs stop frontend up down deploy invalidate cost clean \
         _require-tf _require-deploy
 
 help: ## List available targets
@@ -27,19 +29,22 @@ smoke: ## Verify the pipeline image can import PySpark and start a local Spark s
 	$(COMPOSE) run --rm --no-deps spark python -c "import pyspark; print('pyspark', pyspark.__version__)"
 	$(COMPOSE) run --rm --no-deps spark python -c "from pyspark.sql import SparkSession; s = SparkSession.builder.master('local[2]').getOrCreate(); print('spark', s.version); s.stop()"
 
-ingest: ## Download Yambda-50M to data/raw (cached)
-	$(COMPOSE) run --rm --no-deps spark python jobs/01_ingest.py --with-embeddings
+download-mpd: ## Download Spotify MPD JSON slices on host via Kaggle CLI
+	./venv/bin/python pipeline/jobs/download_mpd.py --max-slices $(MPD_SLICES)
 
-item2vec: ## Train Item2Vec (Word2Vec) on per-user listen sequences
+ingest: ## Stream Spotify MPD slices to normalized Parquet under data/raw/spotify
+	$(COMPOSE) run --rm --no-deps spark python jobs/01_ingest.py --max-slices $(MPD_SLICES)
+
+item2vec: ## Train Item2Vec (Word2Vec) on playlist track sequences
 	$(COMPOSE) run --rm --no-deps spark python jobs/02_item2vec.py
 
-artist-map: ## Build artist proximity map (weighted-mean embeddings + UMAP 2D)
+artist-map: ## Build artist proximity map (Item2Vec artist vectors + UMAP 2D)
 	$(COMPOSE) run --rm --no-deps spark python jobs/03_umap_artists.py
 
-recs: ## Generate top-20 baseline Item2Vec recommendations (partitioned)
+recs: ## Generate top-20 playlist continuation recs (partitioned by pid % 100)
 	$(COMPOSE) run --rm --no-deps spark python jobs/04_recs.py
 
-surprise: ## Generate serendipity recommendations (partitioned) and validation metrics
+surprise: ## Generate serendipity playlist recommendations and validation metrics
 	$(COMPOSE) run --rm --no-deps spark python jobs/05_surprise.py
 
 pipeline: build ## Run the full pipeline (ingest -> models -> artifacts) via Prefect

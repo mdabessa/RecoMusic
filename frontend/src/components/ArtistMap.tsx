@@ -16,11 +16,11 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { fetchArtistMap, fetchArtistsByIds } from '../lib/duckdb';
+import { fetchArtistMap, fetchArtistsByIds, searchArtistsByName } from '../lib/duckdb';
 import type { ArtistMapProps, ArtistPoint } from '../types';
 import './ArtistMap.css';
 
-type PointLimitOption = 5000 | 20000 | 50000 | 'all';
+type PointLimitOption = 5000 | 10000 | 20000 | 'all';
 
 interface ViewportState {
   mode: 'auto' | 'focused';
@@ -29,12 +29,12 @@ interface ViewportState {
   revision: number;
 }
 
-const DEFAULT_TOTAL_ARTISTS = 132864;
+const DEFAULT_TOTAL_ARTISTS = 15362;
 
 const LIMIT_OPTIONS: Array<{ value: PointLimitOption; label: string }> = [
   { value: 5000, label: '5,000' },
+  { value: 10000, label: '10,000' },
   { value: 20000, label: '20,000' },
-  { value: 50000, label: '50,000' },
   { value: 'all', label: 'All' },
 ];
 
@@ -45,15 +45,21 @@ const DARK_STUDIO_COLORSCALE: Array<[number, string]> = [
   [1, '#f59e0b'],
 ];
 
-function formatCustomData(point: ArtistPoint): [number, string, string] {
+function formatCustomData(point: ArtistPoint): [string, string, string, string, number] {
   const tracksSummary =
-    point.top_tracks.length > 0 ? point.top_tracks.join(', ') : 'None mapped';
-  return [point.artist_id, point.play_count.toLocaleString(), tracksSummary];
+    point.top_tracks.length > 0 ? point.top_tracks.join(' · ') : 'None mapped';
+  return [
+    point.artist_name,
+    point.playlist_count.toLocaleString(),
+    point.track_count.toLocaleString(),
+    tracksSummary,
+    point.artist_id,
+  ];
 }
 
 function extractArtistIdFromDatum(customdata: unknown): number | null {
-  if (Array.isArray(customdata) && customdata.length > 0) {
-    const parsed = Number(customdata[0]);
+  if (Array.isArray(customdata) && customdata.length >= 5) {
+    const parsed = Number(customdata[4]);
     return Number.isSafeInteger(parsed) ? parsed : null;
   }
   if (typeof customdata === 'number' || typeof customdata === 'string') {
@@ -69,7 +75,7 @@ export function ArtistMap({
   onClearHighlights,
   metrics,
 }: ArtistMapProps) {
-  const [pointLimit, setPointLimit] = useState<PointLimitOption>(20000);
+  const [pointLimit, setPointLimit] = useState<PointLimitOption>('all');
   const [points, setPoints] = useState<ArtistPoint[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +87,8 @@ export function ArtistMap({
 
   const [selectedArtist, setSelectedArtist] = useState<ArtistPoint | null>(null);
   const [searchInput, setSearchInput] = useState<string>('');
+  const [searchMatches, setSearchMatches] = useState<ArtistPoint[]>([]);
+  const [dropdownOpen, setDropdownOpen] = useState<boolean>(false);
   const [searchLoading, setSearchLoading] = useState<boolean>(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
@@ -88,12 +96,14 @@ export function ArtistMap({
   const [viewport, setViewport] = useState<ViewportState>({ mode: 'auto', revision: 0 });
 
   const plotContainerRef = useRef<HTMLDivElement | null>(null);
+  const searchFormRef = useRef<HTMLFormElement | null>(null);
   const hasPlottedRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
 
   const mapRequestIdRef = useRef<number>(0);
   const highlightRequestIdRef = useRef<number>(0);
   const focusRequestIdRef = useRef<number>(0);
+  const suggestRequestIdRef = useRef<number>(0);
   const extraCacheRef = useRef<Map<number, ArtistPoint>>(new Map());
   const copyTimerRef = useRef<number | null>(null);
 
@@ -107,7 +117,16 @@ export function ArtistMap({
     };
   }, []);
 
-  // Lookup map combining loaded subset, highlighted points, cached lookups, and selected artist.
+  useEffect(() => {
+    const onMouseDown = (event: MouseEvent) => {
+      if (searchFormRef.current && !searchFormRef.current.contains(event.target as Node)) {
+        setDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
+  }, []);
+
   const artistById = useMemo(() => {
     const map = new Map<number, ArtistPoint>(extraCacheRef.current);
     for (const pt of points) {
@@ -150,8 +169,8 @@ export function ArtistMap({
   const topSampleArtists = useMemo(() => {
     if (points.length === 0) return [];
     return [...points]
-      .sort((a, b) => b.play_count - a.play_count)
-      .slice(0, 3);
+      .sort((a, b) => b.playlist_count - a.playlist_count)
+      .slice(0, 5);
   }, [points]);
 
   const focusViewportOnArtist = useCallback(
@@ -176,7 +195,7 @@ export function ArtistMap({
     setViewport((prev) => ({ mode: 'auto', revision: prev.revision + 1 }));
   }, []);
 
-  // Load base UMAP scatter points via DuckDB-WASM when pointLimit or retry changes.
+  // Load base UMAP scatter points via DuckDB-WASM
   useEffect(() => {
     const reqId = ++mapRequestIdRef.current;
     setLoading(true);
@@ -203,7 +222,34 @@ export function ArtistMap({
       });
   }, [pointLimit, reloadNonce]);
 
-  // Resolve highlightedArtistIds (fetching any missing from current subset via fetchArtistsByIds).
+  // Debounced live artist name suggestions
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (!dropdownOpen || trimmed.length < 2) {
+      setSearchMatches([]);
+      return;
+    }
+
+    const reqId = ++suggestRequestIdRef.current;
+    const timer = window.setTimeout(() => {
+      void searchArtistsByName(trimmed, 8)
+        .then((rows) => {
+          if (!isMountedRef.current || reqId !== suggestRequestIdRef.current) return;
+          for (const pt of rows) {
+            extraCacheRef.current.set(pt.artist_id, pt);
+          }
+          setSearchMatches(rows);
+        })
+        .catch(() => {
+          if (!isMountedRef.current || reqId !== suggestRequestIdRef.current) return;
+          setSearchMatches([]);
+        });
+    }, 180);
+
+    return () => window.clearTimeout(timer);
+  }, [searchInput, dropdownOpen]);
+
+  // Resolve highlightedArtistIds
   useEffect(() => {
     const reqId = ++highlightRequestIdRef.current;
     const uniqueIds = Array.from(
@@ -259,7 +305,6 @@ export function ArtistMap({
         if (!isMountedRef.current || reqId !== highlightRequestIdRef.current) {
           return;
         }
-        // Fall back to whichever highlighted points were already resolved locally.
         setHighlightPoints(
           uniqueIds
             .map((id) => resolvedMap.get(id))
@@ -268,6 +313,19 @@ export function ArtistMap({
         setHighlightsLoading(false);
       });
   }, [highlightedArtistIds, pointsById]);
+
+  const selectAndFocusArtist = useCallback(
+    (artist: ArtistPoint, options?: { centerView?: boolean }) => {
+      extraCacheRef.current.set(artist.artist_id, artist);
+      setSelectedArtist(artist);
+      setSearchError(null);
+      setDropdownOpen(false);
+      if (options?.centerView !== false) {
+        focusViewportOnArtist(artist);
+      }
+    },
+    [focusViewportOnArtist],
+  );
 
   const locateArtistById = useCallback(
     async (artistId: number, options?: { centerView?: boolean }) => {
@@ -280,10 +338,8 @@ export function ArtistMap({
         highlightPoints.find((pt) => pt.artist_id === artistId);
 
       if (localMatch) {
-        setSelectedArtist(localMatch);
-        if (options?.centerView !== false) {
-          focusViewportOnArtist(localMatch);
-        }
+        setSearchInput(localMatch.artist_name);
+        selectAndFocusArtist(localMatch, options);
         return;
       }
 
@@ -296,14 +352,11 @@ export function ArtistMap({
         setSearchLoading(false);
         const match = fetched[0];
         if (!match) {
-          setSearchError(`Artist #${artistId} was not found in the UMAP manifest.`);
+          setSearchError(`Artist #${artistId} is below the UMAP min-playlists filter.`);
           return;
         }
-        extraCacheRef.current.set(match.artist_id, match);
-        setSelectedArtist(match);
-        if (options?.centerView !== false) {
-          focusViewportOnArtist(match);
-        }
+        setSearchInput(match.artist_name);
+        selectAndFocusArtist(match, options);
       } catch (err: unknown) {
         if (!isMountedRef.current || reqId !== focusRequestIdRef.current) {
           return;
@@ -314,31 +367,50 @@ export function ArtistMap({
         );
       }
     },
-    [pointsById, highlightPoints, focusViewportOnArtist],
+    [pointsById, highlightPoints, selectAndFocusArtist],
   );
 
-  // Sync external focusedArtistId prop changes.
+  // Sync external focusedArtistId prop changes
   useEffect(() => {
     if (focusedArtistId === null || !Number.isSafeInteger(focusedArtistId)) {
       return;
     }
-    setSearchInput(String(focusedArtistId));
     void locateArtistById(focusedArtistId, { centerView: true });
   }, [focusedArtistId, locateArtistById]);
 
-  const handleSearchSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSearchSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const trimmed = searchInput.trim();
     if (!trimmed) {
-      setSearchError('Enter an artist ID.');
+      setSearchError('Enter an artist name or ID.');
       return;
     }
-    const parsed = Number(trimmed);
-    if (!Number.isSafeInteger(parsed) || parsed < 0) {
-      setSearchError('Artist ID must be a non-negative integer.');
-      return;
+
+    setSearchError(null);
+    setSearchLoading(true);
+    try {
+      const matches = await searchArtistsByName(trimmed, 8);
+      if (!isMountedRef.current) return;
+      setSearchLoading(false);
+
+      if (matches.length === 0) {
+        setSearchMatches([]);
+        setDropdownOpen(false);
+        setSearchError(`No mapped artist matched "${trimmed}".`);
+        return;
+      }
+
+      for (const pt of matches) {
+        extraCacheRef.current.set(pt.artist_id, pt);
+      }
+      setSearchMatches(matches);
+      setSearchInput(matches[0].artist_name);
+      selectAndFocusArtist(matches[0], { centerView: true });
+    } catch (err: unknown) {
+      if (!isMountedRef.current) return;
+      setSearchLoading(false);
+      setSearchError(err instanceof Error ? err.message : 'Artist search failed.');
     }
-    void locateArtistById(parsed, { centerView: true });
   };
 
   const handleCopy = useCallback((key: string, text: string) => {
@@ -359,7 +431,6 @@ export function ArtistMap({
     }
   }, []);
 
-  // Keep latest click handler in a ref so Plotly listener always sees current artistById.
   const handlePlotlyClickRef = useRef<(event: PlotMouseEvent) => void>(() => undefined);
   handlePlotlyClickRef.current = (event: PlotMouseEvent) => {
     const firstPoint = event.points?.[0];
@@ -373,7 +444,6 @@ export function ArtistMap({
     }
   };
 
-  // Build Plotly traces.
   const traces = useMemo<Data[]>(() => {
     const result: Data[] = [];
 
@@ -387,19 +457,19 @@ export function ArtistMap({
         y: points.map((p) => p.y),
         customdata: points.map(formatCustomData),
         hovertemplate:
-          '<b>Artist #%{customdata[0]}</b><br>' +
-          'Plays: %{customdata[1]}<br>' +
+          '<b>%{customdata[0]}</b><br>' +
+          'Playlists: %{customdata[1]} · Tracks: %{customdata[2]}<br>' +
           'UMAP: (%{x:.2f}, %{y:.2f})<br>' +
-          'Top tracks: %{customdata[2]}<extra></extra>',
+          'Top tracks: %{customdata[3]}<extra></extra>',
         marker: {
           size: markerSize,
           opacity: 0.65,
-          color: points.map((p) => Math.log10(Math.max(1, p.play_count))),
+          color: points.map((p) => Math.log10(Math.max(1, p.playlist_count))),
           colorscale: DARK_STUDIO_COLORSCALE,
           showscale: true,
           colorbar: {
             title: {
-              text: 'log₁₀(plays)',
+              text: 'log₁₀(playlists)',
               font: { color: '#94a3b8', size: 11 },
             },
             tickfont: { color: '#94a3b8', size: 10 },
@@ -421,10 +491,10 @@ export function ArtistMap({
         y: highlightPoints.map((p) => p.y),
         customdata: highlightPoints.map(formatCustomData),
         hovertemplate:
-          '<b>★ Highlighted · Artist #%{customdata[0]}</b><br>' +
-          'Plays: %{customdata[1]}<br>' +
+          '<b>★ %{customdata[0]}</b><br>' +
+          'Playlists: %{customdata[1]} · Tracks: %{customdata[2]}<br>' +
           'UMAP: (%{x:.2f}, %{y:.2f})<br>' +
-          'Top tracks: %{customdata[2]}<extra></extra>',
+          'Top tracks: %{customdata[3]}<extra></extra>',
         marker: {
           symbol: 'diamond',
           size: 12,
@@ -447,10 +517,10 @@ export function ArtistMap({
         y: [selectedArtist.y],
         customdata: [formatCustomData(selectedArtist)],
         hovertemplate:
-          '<b>Focused · Artist #%{customdata[0]}</b><br>' +
-          'Plays: %{customdata[1]}<br>' +
+          '<b>Focused · %{customdata[0]}</b><br>' +
+          'Playlists: %{customdata[1]} · Tracks: %{customdata[2]}<br>' +
           'UMAP: (%{x:.2f}, %{y:.2f})<br>' +
-          'Top tracks: %{customdata[2]}<extra></extra>',
+          'Top tracks: %{customdata[3]}<extra></extra>',
         marker: {
           symbol: 'circle',
           size: 15,
@@ -529,7 +599,6 @@ export function ArtistMap({
     [],
   );
 
-  // Render / update Plotly WebGL scatter plot when traces or layout change.
   useEffect(() => {
     const el = plotContainerRef.current;
     if (!el || traces.length === 0) {
@@ -556,7 +625,6 @@ export function ArtistMap({
     };
   }, [traces, layout, plotConfig]);
 
-  // Observe container resize and purge Plotly instance on unmount.
   useEffect(() => {
     const el = plotContainerRef.current;
     if (!el) return;
@@ -578,7 +646,7 @@ export function ArtistMap({
           try {
             void Plotly.Plots.resize(container);
           } catch {
-            // Ignore resize calls during teardown.
+            // Ignore resize calls during teardown
           }
         }
       });
@@ -617,8 +685,8 @@ export function ArtistMap({
             )}
           </div>
           <p className="artist-map-subtitle">
-            2D Item2Vec artist embedding colored by log₁₀(play_count). Pan, scroll-zoom, or click
-            any artist to inspect top tracks.
+            2D Item2Vec artist embedding colored by log₁₀(playlist_count). Pan, scroll-zoom, search
+            any artist by name, or click a point to inspect top tracks.
           </p>
         </div>
 
@@ -658,29 +726,51 @@ export function ArtistMap({
         </div>
 
         <div className="artist-map-control-group">
-          <form className="artist-map-search-form" onSubmit={handleSearchSubmit}>
+          <form
+            ref={searchFormRef}
+            className="artist-map-search-form"
+            onSubmit={(e) => void handleSearchSubmit(e)}
+          >
             <input
-              type="number"
-              min={0}
-              step={1}
-              inputMode="numeric"
-              className="input font-mono artist-map-search-input"
-              placeholder="Artist ID..."
-              aria-label="Search artist by ID"
+              type="text"
+              className="input artist-map-search-input"
+              placeholder="Search artist name or ID..."
+              aria-label="Search artist by name or ID"
               value={searchInput}
+              onFocus={() => setDropdownOpen(true)}
               onChange={(e) => {
                 setSearchInput(e.target.value);
+                setDropdownOpen(true);
                 if (searchError) setSearchError(null);
               }}
             />
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={searchLoading}
-            >
+            <button type="submit" className="btn btn-primary" disabled={searchLoading}>
               {searchLoading ? <Loader2 size={14} className="artist-map-spin" /> : <Search size={14} />}
               Find
             </button>
+
+            {dropdownOpen && searchMatches.length > 0 && (
+              <div className="artist-map-search-dropdown" role="listbox" aria-label="Matching artists">
+                {searchMatches.map((artist) => (
+                  <button
+                    key={artist.artist_id}
+                    type="button"
+                    className="artist-map-search-option"
+                    onClick={() => {
+                      setSearchInput(artist.artist_name);
+                      selectAndFocusArtist(artist, { centerView: true });
+                    }}
+                  >
+                    <span style={{ fontWeight: 600, fontSize: '0.82rem' }}>
+                      {artist.artist_name}
+                    </span>
+                    <span className="text-muted font-mono" style={{ fontSize: '0.72rem' }}>
+                      {artist.playlist_count.toLocaleString()} pl
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </form>
 
           <button
@@ -715,12 +805,9 @@ export function ArtistMap({
                 className={`artist-map-chip-btn ${
                   selectedArtist?.artist_id === pt.artist_id ? 'is-selected' : ''
                 }`}
-                onClick={() => {
-                  setSelectedArtist(pt);
-                  focusViewportOnArtist(pt);
-                }}
+                onClick={() => selectAndFocusArtist(pt, { centerView: true })}
               >
-                #{pt.artist_id}
+                {pt.artist_name}
               </button>
             ))}
             {highlightPoints.length > 12 && (
@@ -737,7 +824,7 @@ export function ArtistMap({
         </div>
       )}
 
-      {/* Main Workspace: WebGL Plot + Artist Inspector Panel */}
+      {/* Main Workspace */}
       <div className="artist-map-workspace">
         <div className="artist-map-canvas-card">
           {loading && points.length > 0 && (
@@ -798,14 +885,24 @@ export function ArtistMap({
         {/* Artist Inspector Panel */}
         <aside className="artist-map-inspector" aria-label="Artist Inspector">
           <div className="artist-map-inspector-header">
-            <div>
+            <div style={{ minWidth: 0 }}>
               <div className="artist-map-label">Artist Inspector</div>
               <div
-                className="font-mono"
-                style={{ fontSize: '1.05rem', fontWeight: 600, marginTop: '0.2rem' }}
+                style={{
+                  fontSize: '1.08rem',
+                  fontWeight: 700,
+                  marginTop: '0.2rem',
+                  color: 'var(--text-primary)',
+                  wordBreak: 'break-word',
+                }}
               >
-                {selectedArtist ? `Artist #${selectedArtist.artist_id}` : 'No Artist Selected'}
+                {selectedArtist ? selectedArtist.artist_name : 'No Artist Selected'}
               </div>
+              {selectedArtist && (
+                <div className="text-muted font-mono" style={{ fontSize: '0.73rem', marginTop: '0.15rem' }}>
+                  ID #{selectedArtist.artist_id} · {selectedArtist.track_count.toLocaleString()} tracks
+                </div>
+              )}
             </div>
             {selectedArtist && highlightedSet.has(selectedArtist.artist_id) && (
               <span className="badge badge-surprise">
@@ -819,9 +916,9 @@ export function ArtistMap({
             <>
               <div className="artist-map-stat-grid">
                 <div className="artist-map-stat-box">
-                  <span className="artist-map-stat-label">Play Count</span>
+                  <span className="artist-map-stat-label">Playlists</span>
                   <span className="artist-map-stat-value text-accent">
-                    {selectedArtist.play_count.toLocaleString()}
+                    {selectedArtist.playlist_count.toLocaleString()}
                   </span>
                 </div>
                 <div className="artist-map-stat-box">
@@ -872,24 +969,35 @@ export function ArtistMap({
 
                 {selectedArtist.top_tracks.length > 0 ? (
                   <div className="artist-map-tracks-list">
-                    {selectedArtist.top_tracks.map((trackId, index) => {
-                      const key = `track-${trackId}-${index}`;
+                    {selectedArtist.top_tracks.map((trackName, index) => {
+                      const key = `track-${index}-${trackName}`;
                       const isCopied = copiedKey === key;
                       return (
                         <button
                           key={key}
                           type="button"
                           className="artist-map-track-item"
-                          onClick={() => handleCopy(key, String(trackId))}
-                          title="Click to copy track ID"
+                          onClick={() => handleCopy(key, trackName)}
+                          title="Click to copy track title"
                         >
-                          <span className="flex items-center gap-xs font-mono">
-                            <Music2 size={13} className="text-accent" />
-                            Track #{trackId}
+                          <span
+                            className="flex items-center gap-xs"
+                            style={{
+                              minWidth: 0,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              fontSize: '0.82rem',
+                            }}
+                          >
+                            <Music2 size={13} className="text-accent" style={{ flexShrink: 0 }} />
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {trackName}
+                            </span>
                           </span>
                           <span
                             className="flex items-center gap-xs text-muted"
-                            style={{ fontSize: '0.73rem' }}
+                            style={{ fontSize: '0.73rem', flexShrink: 0 }}
                           >
                             {isCopied ? (
                               <>
@@ -917,26 +1025,25 @@ export function ArtistMap({
           ) : (
             <div className="flex-col gap-sm">
               <p className="text-secondary" style={{ margin: 0, fontSize: '0.82rem' }}>
-                Click any marker on the WebGL scatter plot, search an Artist ID above, or locate an
-                artist from the Surprise tab to inspect play counts and top track IDs.
+                Click any marker on the WebGL scatter plot, search an artist name above, or locate an
+                artist from Recommendations or Serendipity to inspect its top tracks.
               </p>
               {topSampleArtists.length > 0 && (
                 <div className="flex-col gap-xs">
-                  <span className="artist-map-label">Most-Played Loaded Artists</span>
+                  <span className="artist-map-label">Most-Featured Artists</span>
                   <div className="artist-map-sample-list">
                     {topSampleArtists.map((artist) => (
                       <button
                         key={artist.artist_id}
                         type="button"
                         className="artist-map-track-item"
-                        onClick={() => {
-                          setSelectedArtist(artist);
-                          focusViewportOnArtist(artist);
-                        }}
+                        onClick={() => selectAndFocusArtist(artist, { centerView: true })}
                       >
-                        <span className="font-mono">Artist #{artist.artist_id}</span>
+                        <span style={{ fontWeight: 500, fontSize: '0.82rem' }}>
+                          {artist.artist_name}
+                        </span>
                         <span className="text-muted font-mono" style={{ fontSize: '0.74rem' }}>
-                          {artist.play_count.toLocaleString()} plays
+                          {artist.playlist_count.toLocaleString()} pl
                         </span>
                       </button>
                     ))}
@@ -959,9 +1066,9 @@ export function ArtistMap({
                   </span>
                 </div>
                 <div className="artist-map-manifest-row">
-                  <span className="text-muted">Min Plays · Top N Tracks</span>
+                  <span className="text-muted">Min Playlists · Top N</span>
                   <span className="font-mono text-secondary">
-                    {manifest.min_plays} · {manifest.top_n_tracks}
+                    {manifest.min_playlists} · {manifest.top_n_tracks}
                   </span>
                 </div>
                 <div className="artist-map-manifest-row">
